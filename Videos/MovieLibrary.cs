@@ -116,7 +116,6 @@ internal static class MovieLibrary
         RaiseLibraryReady(videos);
         scanCompleted = true;
         LegacyMovieMigration.ApplyCurrentRoom();
-        MelonLogger.Msg($"[Boxroom-TV] Loaded {caseCount} native Video case(s), {fileCount} file(s), recursively from '{root}'.");
     }
 
     private static void LoadFolder(
@@ -287,17 +286,25 @@ internal static class MovieLibrary
         foreach (string video in videos)
         {
             string alongside = Path.ChangeExtension(video, ".nfo");
-            if (File.Exists(alongside)) return ReadNfoInfo(alongside, "title");
+            NfoInfo info = ReadNfoInfo(alongside, allowPlainText: true, "title");
+            if (info != null) return info;
         }
         return null;
     }
 
-    private static NfoInfo ReadNfoInfo(string path, params string[] titleElements)
+    private static NfoInfo ReadNfoInfo(string path, params string[] titleElements) =>
+        ReadNfoInfo(path, allowPlainText: false, titleElements);
+
+    private static NfoInfo ReadNfoInfo(string path, bool allowPlainText, params string[] titleElements)
     {
         if (!File.Exists(path)) return null;
         try
         {
-            XDocument document = XDocument.Load(path);
+            using var stream = File.OpenRead(path);
+            // Filename-matched scene release notes also use .nfo. They are not XML metadata.
+            if (allowPlainText && !LooksLikeXml(stream)) return null;
+            stream.Position = 0;
+            XDocument document = XDocument.Load(stream);
             string title = titleElements.Select(name => document.Descendants()
                     .FirstOrDefault(element => string.Equals(element.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))?.Value)
                 .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
@@ -319,6 +326,16 @@ internal static class MovieLibrary
             MelonLogger.Warning($"[Boxroom-TV] Could not read NFO '{path}': {exception.Message}");
             return null;
         }
+    }
+
+    private static bool LooksLikeXml(Stream stream)
+    {
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true,
+            bufferSize: 1024, leaveOpen: true);
+        int c;
+        do { c = reader.Read(); } while (c is ' ' or '\t' or '\r' or '\n');
+        // Let the XML parser decide for inputs that might be BOM-less UTF-16/32.
+        return c is '<' or 0;
     }
 
     private static string FindFolderCover(string folder) =>

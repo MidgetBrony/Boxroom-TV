@@ -18,6 +18,10 @@ public static class BoxroomTvApi
 
     public static bool IsSynchronizedPlaybackActive => activeSession != null;
 
+    /// <summary>Checks display capability without setting up a controller, claiming a screen, or changing playback.</summary>
+    public static bool IsSupportedDisplay(GameImagePainter painter, PlacementTag tag) =>
+        tag != null && TVDisplay.TryGet(painter, tag, out _);
+
     /// <summary>
     /// Temporarily grants one supported native screen to another mod. The TV's
     /// existing Boxroom-TV playback is paused and restored when the lease ends.
@@ -124,6 +128,7 @@ public sealed class BoxroomTvDisplayLease : IDisposable
     public Bounds ScreenBounds => controller != null ? controller.ClaimedScreenBounds : default;
     public Vector3 ScreenCenter => ScreenBounds.center;
     public Vector3 ScreenForward => controller != null ? controller.ClaimedScreenForward : Vector3.forward;
+    public bool UsesReplacementMaterial => controller?.ScreenMaterialWasReplaced == true;
 
     /// <summary>
     /// Projects a world-space ray onto the claimed screen and returns normalized
@@ -151,6 +156,14 @@ public sealed class BoxroomTvDisplayLease : IDisposable
     /// </summary>
     public bool SetTexture(Texture texture, bool flipVertically) =>
         controller != null && controller.SetExternalTexture(token, texture, flipVertically);
+
+    /// <summary>
+    /// Updates the texture with explicit UV orientation. Both flags select a
+    /// definite final scale sign while preserving each texture property's UV range.
+    /// </summary>
+    public bool SetTextureOrientation(Texture texture, bool horizontalScaleNegative, bool verticalScaleNegative) =>
+        controller != null && controller.SetExternalTextureOrientation(
+            token, texture, horizontalScaleNegative, verticalScaleNegative);
 
     /// <summary>
     /// Registers this display owner's focus lifecycle with Boxroom-TV. F2 can

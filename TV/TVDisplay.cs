@@ -25,16 +25,18 @@ internal readonly struct TVDisplay
     private static readonly FieldInfo NativeScreenRendererField = AccessTools.Field(typeof(Interactable_TV), "screenRenderer");
     private static readonly FieldInfo NativeScreenMaterialIndexField = AccessTools.Field(typeof(Interactable_TV), "screenMaterialIndex");
 
-    private TVDisplay(Renderer renderer, int materialIndex, Material overrideMaterial)
+    private TVDisplay(Renderer renderer, int materialIndex, Material overrideMaterial, Material artworkOverrideMaterial)
     {
         Renderer = renderer;
         MaterialIndex = materialIndex;
         OverrideMaterial = overrideMaterial;
+        ArtworkOverrideMaterial = artworkOverrideMaterial;
     }
 
     internal Renderer Renderer { get; }
     internal int MaterialIndex { get; }
     internal Material OverrideMaterial { get; }
+    internal Material ArtworkOverrideMaterial { get; }
 
     internal static bool TryGet(GameImagePainter painter, PlacementTag tag, out TVDisplay display)
     {
@@ -52,7 +54,8 @@ internal readonly struct TVDisplay
             int nativeIndex = NativeScreenMaterialIndexField?.GetValue(nativeTv) is int nativeValue ? nativeValue : 0;
             if (IsValid(nativeRenderer, nativeIndex))
             {
-                display = new TVDisplay(nativeRenderer, nativeIndex, null);
+                display = new TVDisplay(nativeRenderer, nativeIndex, null,
+                    OverrideMaterialField?.GetValue(painter) as Material);
                 return true;
             }
         }
@@ -67,7 +70,8 @@ internal readonly struct TVDisplay
         int index = MaterialIndexField?.GetValue(painter) is int legacyValue ? legacyValue : 0;
         if (id.StartsWith("Placeable_Modern_Tech_TV", StringComparison.OrdinalIgnoreCase)) index = 0;
         if (!IsValid(renderer, index)) return false;
-        display = new TVDisplay(renderer, index, OverrideMaterialField?.GetValue(painter) as Material);
+        Material overrideMaterial = OverrideMaterialField?.GetValue(painter) as Material;
+        display = new TVDisplay(renderer, index, overrideMaterial, overrideMaterial);
         return true;
     }
 

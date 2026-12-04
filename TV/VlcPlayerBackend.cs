@@ -112,7 +112,6 @@ internal sealed class VlcPlayerBackend : MonoBehaviour
             LibVLCSharp.Core.Initialize(nativeRoot);
             SetColorSpace(QualitySettings.activeColorSpace == UnityEngine.ColorSpace.Linear ? 1 : 0);
             libVlc = new LibVLC("--no-video-title-show", "--no-snapshot-preview", "--quiet");
-            MelonLogger.Msg("[Boxroom-TV] VLC runtime initialized from " + nativeRoot);
         }
     }
 

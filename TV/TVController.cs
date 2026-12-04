@@ -25,9 +25,11 @@ public sealed class TVController : MonoBehaviour
     private Renderer targetRenderer;
     private int materialIndex;
     private Material screenMaterial;
+    private Material artworkOverrideMaterial;
     private Texture idleTexture;
     private Vector2 idleTextureScale;
     private Vector2 idleTextureOffset;
+    private readonly Dictionary<string, TextureMapping> idlePropertyMappings = new(StringComparer.Ordinal);
     private VlcPlayerBackend player;
     private Light glow;
     private RenderTexture glowSample;
@@ -50,6 +52,11 @@ public sealed class TVController : MonoBehaviour
     private TVPlaybackSnapshot externalSnapshot;
     private Texture externalTexture;
     private bool externalTextureFlipVertically;
+    private bool externalTextureFlipHorizontally;
+    private bool externalTextureHasHorizontalOverride;
+    private bool externalTextureHorizontalScaleNegative;
+    private bool externalTextureHasVerticalOverride;
+    private bool externalTextureVerticalScaleNegative;
     private string externalOwner;
     private Func<bool> externalIsFocused;
     private Action externalFocus;
@@ -61,9 +68,23 @@ public sealed class TVController : MonoBehaviour
     private string networkUrl = string.Empty;
     private ModMenu remoteMenu;
     private bool setupComplete;
+    private bool screenMaterialWasReplaced;
+
+    private readonly struct TextureMapping
+    {
+        internal TextureMapping(Vector2 scale, Vector2 offset)
+        {
+            Scale = scale;
+            Offset = offset;
+        }
+
+        internal Vector2 Scale { get; }
+        internal Vector2 Offset { get; }
+    }
 
     internal bool HasLoadedSource => videos.Count > 0 || IsExternallyClaimed;
     internal bool IsExternallyClaimed => activeExternalClaim != 0;
+    internal bool ScreenMaterialWasReplaced => screenMaterialWasReplaced || IsArtworkOverrideMaterial();
     internal Bounds ClaimedScreenBounds
     {
         get
@@ -200,13 +221,19 @@ public sealed class TVController : MonoBehaviour
 
         externalSnapshot = CaptureSnapshot();
         player?.Pause();
+        RefreshLiveScreenMaterial();
+        CaptureIdleTextureMappings();
         externalTexture = null;
         externalTextureFlipVertically = false;
+        externalTextureFlipHorizontally = false;
+        externalTextureHasHorizontalOverride = false;
+        externalTextureHorizontalScaleNegative = false;
+        externalTextureHasVerticalOverride = false;
+        externalTextureVerticalScaleNegative = false;
         externalOwner = string.IsNullOrWhiteSpace(displayName) ? ownerId : displayName;
         token = activeExternalClaim = ++externalClaimGeneration;
         ApplyScreen();
         ApplyGlow();
-        MelonLogger.Msg($"[Boxroom-TV] '{externalOwner}' claimed TV '{stateKey}'.");
         return true;
     }
 
@@ -277,6 +304,27 @@ public sealed class TVController : MonoBehaviour
         if (!IsExternalClaimActive(token)) return false;
         externalTexture = texture;
         externalTextureFlipVertically = flipVertically;
+        externalTextureFlipHorizontally = false;
+        externalTextureHasHorizontalOverride = false;
+        externalTextureHorizontalScaleNegative = false;
+        externalTextureHasVerticalOverride = flipVertically;
+        externalTextureVerticalScaleNegative = flipVertically;
+        ApplyScreen();
+        ApplyGlow();
+        return true;
+    }
+
+    internal bool SetExternalTextureOrientation(int token, Texture texture,
+        bool horizontalScaleNegative, bool verticalScaleNegative)
+    {
+        if (!IsExternalClaimActive(token)) return false;
+        externalTexture = texture;
+        externalTextureFlipVertically = false;
+        externalTextureFlipHorizontally = false;
+        externalTextureHasHorizontalOverride = true;
+        externalTextureHorizontalScaleNegative = horizontalScaleNegative;
+        externalTextureHasVerticalOverride = true;
+        externalTextureVerticalScaleNegative = verticalScaleNegative;
         ApplyScreen();
         ApplyGlow();
         return true;
@@ -286,11 +334,15 @@ public sealed class TVController : MonoBehaviour
     {
         if (!IsExternalClaimActive(token)) return;
         TVPlaybackSnapshot snapshot = externalSnapshot;
-        string owner = externalOwner;
         activeExternalClaim = 0;
         externalSnapshot = null;
         externalTexture = null;
         externalTextureFlipVertically = false;
+        externalTextureFlipHorizontally = false;
+        externalTextureHasHorizontalOverride = false;
+        externalTextureHorizontalScaleNegative = false;
+        externalTextureHasVerticalOverride = false;
+        externalTextureVerticalScaleNegative = false;
         externalOwner = null;
         externalIsFocused = null;
         externalFocus = null;
@@ -298,7 +350,6 @@ public sealed class TVController : MonoBehaviour
         externalHold = null;
         externalHoldSeconds = 1.25f;
         RestoreSnapshot(snapshot);
-        MelonLogger.Msg($"[Boxroom-TV] '{owner}' released TV '{stateKey}' and its previous state was restored.");
     }
 
     internal void PlayTemporarySource(string source, string title, bool audible)
@@ -363,14 +414,14 @@ public sealed class TVController : MonoBehaviour
         setupComplete = true;
         targetRenderer = display.Renderer;
         materialIndex = display.MaterialIndex;
+        artworkOverrideMaterial = display.ArtworkOverrideMaterial;
         Material[] materials = targetRenderer.materials;
         if (display.OverrideMaterial != null) materials[materialIndex] = new Material(display.OverrideMaterial);
         else materials[materialIndex] = new Material(materials[materialIndex]);
         targetRenderer.materials = materials;
         screenMaterial = targetRenderer.materials[materialIndex];
         idleTexture = screenMaterial.mainTexture;
-        idleTextureScale = screenMaterial.mainTextureScale;
-        idleTextureOffset = screenMaterial.mainTextureOffset;
+        CaptureIdleTextureMappings();
         stateKey = TVStateStore.CreateKey(transform, tagId: GetComponent<SteamShelf.Placeables.PlacementTag>()?.PlaceableData?.ID);
         volume = Mathf.Clamp01(Core.DefaultVolume.Value);
 
@@ -781,48 +832,103 @@ public sealed class TVController : MonoBehaviour
 
     private void RestoreIdleTextureMapping()
     {
-        ApplyScreenTextureMapping(idleTextureScale, idleTextureOffset);
+        ApplyNativeTextureMapping(null, null);
     }
 
     private void ApplyExternalTextureMapping()
     {
-        if (!externalTextureFlipVertically)
-        {
-            RestoreIdleTextureMapping();
-            return;
-        }
-
-        // Capture textures use a top-left origin. Keep the final vertical scale
-        // negative instead of toggling the display's idle scale: BOXROOM 1.0's
-        // RGB Monitor already ships with a negative Y scale, so toggling it made
-        // captured games upside down while displays with a positive scale worked.
-        ApplyScreenTextureMapping(
-            new Vector2(idleTextureScale.x, -Mathf.Abs(idleTextureScale.y)),
-            new Vector2(idleTextureOffset.x,
-                idleTextureOffset.y + Mathf.Max(idleTextureScale.y, 0f)));
+        bool? verticalScaleNegative = externalTextureHasVerticalOverride
+            ? externalTextureVerticalScaleNegative
+            : externalTextureFlipVertically ? true : null;
+        bool? horizontalScaleNegative = externalTextureHasHorizontalOverride
+            ? externalTextureHorizontalScaleNegative
+            : externalTextureFlipHorizontally ? true : null;
+        ApplyNativeTextureMapping(horizontalScaleNegative, verticalScaleNegative);
     }
 
-    private void ApplyScreenTextureMapping(Vector2 scale, Vector2 offset)
+    private void CaptureIdleTextureMappings()
     {
-        screenMaterial.mainTextureScale = scale;
-        screenMaterial.mainTextureOffset = offset;
-        SetTextureMappingIfPresent(BaseMapProperty, scale, offset);
-        SetTextureMappingIfPresent(MainTextureProperty, scale, offset);
-        SetTextureMappingIfPresent(EmissionMapProperty, scale, offset);
+        if (screenMaterial == null) return;
+        idleTextureScale = screenMaterial.mainTextureScale;
+        idleTextureOffset = screenMaterial.mainTextureOffset;
+        idlePropertyMappings.Clear();
+        CaptureIdlePropertyMapping(BaseMapProperty);
+        CaptureIdlePropertyMapping(MainTextureProperty);
+        CaptureIdlePropertyMapping(EmissionMapProperty);
     }
 
-    private void SetTextureMappingIfPresent(string property, Vector2 scale, Vector2 offset)
+    private void CaptureIdlePropertyMapping(string property)
     {
         if (!screenMaterial.HasProperty(property)) return;
-        screenMaterial.SetTextureScale(property, scale);
-        screenMaterial.SetTextureOffset(property, offset);
+        idlePropertyMappings[property] = new TextureMapping(
+            screenMaterial.GetTextureScale(property), screenMaterial.GetTextureOffset(property));
+    }
+
+    private void ApplyNativeTextureMapping(bool? horizontalScaleNegative, bool? verticalScaleNegative)
+    {
+        Vector2 scale = idleTextureScale;
+        Vector2 offset = idleTextureOffset;
+        TransformTextureMapping(ref scale, ref offset, horizontalScaleNegative, verticalScaleNegative);
+        screenMaterial.mainTextureScale = scale;
+        screenMaterial.mainTextureOffset = offset;
+
+        foreach (KeyValuePair<string, TextureMapping> property in idlePropertyMappings)
+        {
+            scale = property.Value.Scale;
+            offset = property.Value.Offset;
+            TransformTextureMapping(ref scale, ref offset, horizontalScaleNegative, verticalScaleNegative);
+            if (!screenMaterial.HasProperty(property.Key)) continue;
+            screenMaterial.SetTextureScale(property.Key, scale);
+            screenMaterial.SetTextureOffset(property.Key, offset);
+        }
+    }
+
+    private static void TransformTextureMapping(ref Vector2 scale, ref Vector2 offset,
+        bool? horizontalScaleNegative, bool? verticalScaleNegative)
+    {
+        if (horizontalScaleNegative.HasValue)
+        {
+            float lower = Mathf.Min(offset.x, offset.x + scale.x);
+            float upper = Mathf.Max(offset.x, offset.x + scale.x);
+            scale.x = (horizontalScaleNegative.Value ? -1f : 1f) * Mathf.Abs(scale.x);
+            offset.x = horizontalScaleNegative.Value ? upper : lower;
+        }
+        if (verticalScaleNegative.HasValue)
+        {
+            float lower = Mathf.Min(offset.y, offset.y + scale.y);
+            float upper = Mathf.Max(offset.y, offset.y + scale.y);
+            scale.y = (verticalScaleNegative.Value ? -1f : 1f) * Mathf.Abs(scale.y);
+            offset.y = verticalScaleNegative.Value ? upper : lower;
+        }
     }
 
     private void RefreshLiveScreenMaterial()
     {
         if (targetRenderer == null || materialIndex < 0 || materialIndex >= targetRenderer.sharedMaterials.Length) return;
         Material live = targetRenderer.sharedMaterials[materialIndex];
-        if (live != null && live != screenMaterial) screenMaterial = live;
+        if (live != null && live != screenMaterial)
+        {
+            screenMaterial = live;
+            screenMaterialWasReplaced = true;
+        }
+    }
+
+    private bool IsArtworkOverrideMaterial()
+    {
+        if (screenMaterial == null || artworkOverrideMaterial == null) return false;
+        if (screenMaterial == artworkOverrideMaterial) return true;
+        if (screenMaterial.shader != artworkOverrideMaterial.shader) return false;
+        return string.Equals(NormalizeMaterialName(screenMaterial.name),
+            NormalizeMaterialName(artworkOverrideMaterial.name), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeMaterialName(string name)
+    {
+        const string instanceSuffix = " (Instance)";
+        if (string.IsNullOrEmpty(name)) return string.Empty;
+        while (name.EndsWith(instanceSuffix, StringComparison.Ordinal))
+            name = name.Substring(0, name.Length - instanceSuffix.Length);
+        return name;
     }
 
     private void ApplyGlow()
@@ -895,6 +1001,11 @@ public sealed class TVController : MonoBehaviour
         externalSnapshot = null;
         externalTexture = null;
         externalTextureFlipVertically = false;
+        externalTextureFlipHorizontally = false;
+        externalTextureHasHorizontalOverride = false;
+        externalTextureHorizontalScaleNegative = false;
+        externalTextureHasVerticalOverride = false;
+        externalTextureVerticalScaleNegative = false;
         SaveState();
         All.Remove(this);
         if (glowSample != null) { glowSample.Release(); Destroy(glowSample); }

@@ -23,7 +23,7 @@ internal sealed class FmodVlcAudio : IDisposable
     private Sound sound;
     private Channel channel;
     private ChannelGroup musicGroup;
-    private bool disposed, loggedInput, loggedOutput;
+    private bool disposed;
     private bool acceptDecodedAudio = true;
     private SOUND_PCMREAD_CALLBACK pcmReadCallback;
 
@@ -90,7 +90,6 @@ internal sealed class FmodVlcAudio : IDisposable
             if (result != RESULT.OK || !sound.hasHandle()) { MelonLogger.Error($"[Boxroom-TV] FMOD VLC stream failed: {result}"); DisposeFmod(); return; }
             result = RuntimeManager.CoreSystem.playSound(sound, musicGroup, false, out channel);
             if (result != RESULT.OK || !channel.hasHandle()) { MelonLogger.Error($"[Boxroom-TV] FMOD VLC playback failed: {result}"); DisposeFmod(); return; }
-            MelonLogger.Msg("[Boxroom-TV] VLC audio attached to BOXROOM FMOD.");
         }
         catch (Exception exception) { MelonLogger.Error("[Boxroom-TV] FMOD VLC setup failed: " + exception); DisposeFmod(); }
     }
@@ -98,7 +97,6 @@ internal sealed class FmodVlcAudio : IDisposable
     private unsafe void OnVlcAudio(IntPtr ignored, IntPtr samples, uint frameCount, long pts)
     {
         if (disposed || samples == IntPtr.Zero) return;
-        if (!loggedInput) { loggedInput = true; MelonLogger.Msg($"[Boxroom-TV] VLC supplied its first decoded audio block ({frameCount} frames)."); }
         float* input = (float*)samples;
         int sampleCount = checked((int)frameCount * Channels);
         lock (gate)
@@ -117,7 +115,6 @@ internal sealed class FmodVlcAudio : IDisposable
     {
         float* output = (float*)data;
         int samples = checked((int)(byteCount / sizeof(float)));
-        if (!loggedOutput) { loggedOutput = true; MelonLogger.Msg($"[Boxroom-TV] FMOD requested its first VLC PCM buffer ({samples} samples)."); }
         lock (gate)
         {
             int i = 0;
@@ -165,8 +162,7 @@ internal sealed class FmodVlcAudio : IDisposable
         if (!player.IsPlaying || !player.IsSeekable) return;
         long currentTime = player.Time;
         if (currentTime <= 0) return;
-        if (player.SetTime(currentTime, true))
-            MelonLogger.Msg("[Boxroom-TV] Resynchronized VLC audio and video after returning to audible range.");
+        player.SetTime(currentTime, true);
     }
 
     public void Dispose()

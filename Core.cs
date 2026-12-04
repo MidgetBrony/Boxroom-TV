@@ -3,6 +3,7 @@ using Boxroom_TV.Videos;
 using MelonLoader;
 using ModsPanel;
 using SteamShelf;
+using SteamShelf.ControlHints;
 using SteamShelf.Input;
 using SteamShelf.Media.Videos;
 using SteamShelf.Placeables;
@@ -11,7 +12,7 @@ using UnityEngine;
 using System;
 using System.Collections.Concurrent;
 
-[assembly: MelonInfo(typeof(Boxroom_TV.Core), "Boxroom-TV", "4.0.5", "MidgetBrony")]
+[assembly: MelonInfo(typeof(Boxroom_TV.Core), "Boxroom-TV", "4.0.10", "MidgetBrony")]
 [assembly: MelonGame("NestedLoop", "BOXROOM")]
 [assembly: MelonAdditionalDependencies("ModsPanel")]
 
@@ -28,6 +29,7 @@ public sealed class Core : MelonMod
     private static readonly ConcurrentQueue<Action> MainThreadActions = new();
 
     private PlayerInteractionTool interactionTool;
+    private HintHandle televisionHint;
     private bool primaryWasPressed;
     private bool focusKeyWasDown, focusHoldTriggered;
     private float focusKeyDownAt;
@@ -58,9 +60,12 @@ public sealed class Core : MelonMod
             !Singleton<PlayerToolController>.Instance.TryGetCurrentToolAsType(out PlayerInteractionTool activeInteractionTool) ||
             activeInteractionTool != interactionTool)
         {
+            ClearTelevisionHint();
             primaryWasPressed = false;
             return;
         }
+
+        UpdateTelevisionHint();
 
         PlayerInputContext input = Singleton<InputManager>.Instance?.CurrentPlayerInputContext;
         bool primaryPressed = input != null && input.PrimaryPressedThisFrame;
@@ -107,6 +112,29 @@ public sealed class Core : MelonMod
             TVController.For(painter, tag)?.ShowRemote();
     }
 
+    private void UpdateTelevisionHint()
+    {
+        bool available = !ModsUi.IsMenuOpen && interactionTool?.IsHoldingProp == false &&
+                         TryGetLookedAtTelevision(out _, out _);
+        if (available)
+        {
+            televisionHint ??= new HintHandle("BoxroomTV.Remote", new ControlHint
+            {
+                actionLabel = "Open TV Remote",
+                bindingKeys = new[] { "Primary" },
+                priority = 2
+            });
+            return;
+        }
+        ClearTelevisionHint();
+    }
+
+    private void ClearTelevisionHint()
+    {
+        televisionHint?.Dispose();
+        televisionHint = null;
+    }
+
     private void TryOpenLookedAtTelevision()
     {
         if (!TryGetLookedAtTelevision(out GameImagePainter painter, out PlacementTag tag)) return;
@@ -148,7 +176,11 @@ public sealed class Core : MelonMod
         NativeVideoSettings.Register(settings);
     }
 
-    public override void OnDeinitializeMelon() => NativeVideoSettings.Restore();
+    public override void OnDeinitializeMelon()
+    {
+        ClearTelevisionHint();
+        NativeVideoSettings.Restore();
+    }
 
     internal static void ShowMovieHelp(VideoData movie)
     {
